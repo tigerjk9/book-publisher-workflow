@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "book-publisher" / "scripts"
 INIT = SCRIPTS / "init_project.py"
 VALIDATE = SCRIPTS / "validate_project.py"
+TEMPLATE_BRIEF = ROOT / "skills" / "book-publisher" / "assets" / "templates" / "brief.md"
 STAGES = ("brief", "research", "plan", "draft", "qa", "release")
 
 
@@ -93,6 +94,126 @@ class WorkflowRegressionTests(unittest.TestCase):
             result = run_script(VALIDATE, target)
 
             self.assertEqual(result.returncode, 0, result.stderr)
+
+
+def update_state(target: Path, **changes: object) -> None:
+    state_path = target / "book-project.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state.update(changes)
+    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
+def fill_project(target: Path) -> None:
+    update_state(
+        target,
+        title="Example Book",
+        audience="Adult learners",
+        purpose="Build a practical publishing workflow",
+        writing_style="Define terms early; describe the history before the method",
+    )
+    lines = []
+    for line in TEMPLATE_BRIEF.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith(("#", "-")):
+            line = "Chapter 3 will describe the history of the working title."
+        lines.append(line)
+    (target / "brief.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class ValidatorRobustnessTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.target = Path(temporary.name) / "book"
+        self.assertEqual(run_script(INIT, self.target).returncode, 0)
+
+    def assert_clean_error(self, result: subprocess.CompletedProcess[str], text: str) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("ERROR: ", result.stderr)
+        self.assertIn(text, result.stderr)
+
+    def test_strict_passes_filled_project_with_template_headings(self) -> None:
+        fill_project(self.target)
+
+        result = run_script(VALIDATE, self.target, "--strict")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_strict_reports_every_untouched_init_placeholder(self) -> None:
+        result = run_script(VALIDATE, self.target, "--strict")
+
+        self.assertEqual(result.returncode, 1)
+        for field in ("title", "audience", "purpose", "writing_style"):
+            self.assertIn(f"ERROR: {field} still contains a placeholder", result.stderr)
+        template_lines = TEMPLATE_BRIEF.read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(template_lines, start=1):
+            if line.strip() and not line.startswith(("#", "-")):
+                self.assertIn(f"brief.md line {number} still contains a placeholder", result.stderr)
+
+    def test_unreadable_inputs_report_errors_instead_of_tracebacks(self) -> None:
+        state_path = self.target / "book-project.json"
+        cases = {
+            "[]": "must contain a JSON object, not an array",
+            "null": "must contain a JSON object, not null",
+        }
+        for content, message in cases.items():
+            with self.subTest(content=content):
+                state_path.write_text(content, encoding="utf-8")
+                self.assert_clean_error(run_script(VALIDATE, self.target), message)
+        state_path.write_bytes(b'{"title": "\xff"}')
+        self.assert_clean_error(run_script(VALIDATE, self.target), "not valid UTF-8")
+        self.assert_clean_error(
+            run_script(VALIDATE, self.target / "brief.md"), "project path is not a directory"
+        )
+        self.assert_clean_error(
+            run_script(VALIDATE, self.target.parent / "missing"), "project directory does not exist"
+        )
+
+    def test_brief_directory_is_reported_under_strict(self) -> None:
+        fill_project(self.target)
+        (self.target / "brief.md").unlink()
+        (self.target / "brief.md").mkdir()
+
+        result = run_script(VALIDATE, self.target, "--strict")
+
+        self.assert_clean_error(result, "brief.md must be a file")
+
+    def test_utf8_bom_state_file_is_accepted(self) -> None:
+        state_path = self.target / "book-project.json"
+        state_path.write_bytes(b"\xef\xbb\xbf" + state_path.read_bytes())
+
+        result = run_script(VALIDATE, self.target)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nested_manuscript_counts_for_complete_draft(self) -> None:
+        chapter = self.target / "manuscript" / "part-1" / "chapter-01.md"
+        chapter.parent.mkdir()
+        chapter.write_text("# Chapter 1\n", encoding="utf-8")
+        update_state(
+            self.target,
+            stages={**{stage: "not_started" for stage in STAGES}, "draft": "complete"},
+            evidence={**{stage: [] for stage in STAGES}, "draft": ["manuscript/part-1/chapter-01.md"]},
+        )
+
+        result = run_script(VALIDATE, self.target)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unknown_stage_key_is_a_warning(self) -> None:
+        update_state(self.target, stages={**{stage: "not_started" for stage in STAGES}, "drafts": "complete"})
+
+        result = run_script(VALIDATE, self.target)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WARNING: unknown stages key ignored: 'drafts'", result.stderr)
+
+    def test_init_rejects_empty_title(self) -> None:
+        result = run_script(INIT, self.target.parent / "other", "--title", " ")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("must not be empty", result.stderr)
+        self.assertFalse((self.target.parent / "other").exists())
 
 
 if __name__ == "__main__":

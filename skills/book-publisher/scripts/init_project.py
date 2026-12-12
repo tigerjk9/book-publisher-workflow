@@ -6,18 +6,41 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import sys
 from pathlib import Path
 
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 TEMPLATE_DIR = SKILL_DIR / "assets" / "templates"
+VALIDATOR = Path(__file__).resolve().parent / "validate_project.py"
+
+
+def non_empty(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return value
+
+
+def shell_arg(value: object) -> str:
+    text = str(value)
+    return f'"{text}"' if any(char.isspace() for char in text) else text
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project_dir", type=Path)
-    parser.add_argument("--title", default="Working title")
-    parser.add_argument("--language", default="en")
+    parser.add_argument("project_dir", type=Path, help="new or empty directory for the book project")
+    parser.add_argument(
+        "--title",
+        type=non_empty,
+        default="Working title",
+        help="working title stored in book-project.json (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--language",
+        type=non_empty,
+        default="en",
+        help="manuscript language code, e.g. en or ko (default: %(default)s)",
+    )
     args = parser.parse_args()
 
     root = args.project_dir.resolve()
@@ -87,7 +110,11 @@ def main() -> int:
         encoding="utf-8",
     )
     print(f"Initialized book project: {root}")
-    print("Next: replace placeholder values, then run validate_project.py.")
+    command = " ".join(
+        shell_arg(part) for part in (Path(sys.executable).name, VALIDATOR, root, "--strict")
+    )
+    print("Next: replace placeholder values in book-project.json and brief.md, then run:")
+    print(f"  {command}")
     return 0
 
 
