@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Book-Publisher 워크플로우 · 인터랙티브 도식</title>
-<meta name="description" content="AI 다중 에이전트 집필부터 Puvles 사람 검토 게이트, 책 웹·PPT·발표자료 사이트까지 — Book-Publisher 출판 파이프라인을 탐색하는 인터랙티브 도식." />
+<meta name="description" content="Brief·Research·Plan·Draft·Editorial QA·Release 6단계 완료 게이트와 선택 발표자료·웹사이트까지 — 완료 근거(evidence)를 남기며 진행하는 Book Publisher 워크플로우를 탐색하는 인터랙티브 도식." />
 <style>
   :root{
     --bg:#0f1420; --bg2:#0b0f18; --surface:#181f2e; --surface2:#1f2838;
@@ -299,7 +299,8 @@ function render(){
     defs.appendChild(m);
   });
   if(isSignal){
-    const f=el("filter",{id:"glow", x:"-40%", y:"-40%", width:"180%", height:"180%"});
+    // userSpaceOnUse: straight vertical edges have a zero-width bbox, which would empty an objectBoundingBox region
+    const f=el("filter",{id:"glow", filterUnits:"userSpaceOnUse", x:-40, y:-40, width:WF.meta.w+80, height:WF.meta.h+80});
     f.appendChild(el("feGaussianBlur",{stdDeviation:"2.4", result:"b"}));
     const mg=el("feMerge"); mg.appendChild(el("feMergeNode",{in:"b"})); mg.appendChild(el("feMergeNode",{in:"SourceGraphic"}));
     f.appendChild(mg); defs.appendChild(f);
@@ -323,7 +324,7 @@ function render(){
     const col=isBlue?(e.cat==="gate"?cats.gate:mono):cats[e.cat];
     const g=el("g",{class:"edge","data-ei":i});
     const p=pathFor(e);
-    const path=el("path",{class:"flow", d:p.d, stroke:col, "stroke-width":e.cat==="muted"?1.8:2.2,
+    const path=el("path",{class:"flow", d:p.d, fill:"none", stroke:col, "stroke-width":e.cat==="muted"?1.8:2.2,
       "stroke-linejoin":"round","stroke-linecap":"round","marker-end":"url(#arw-"+e.cat+")"});
     if(e.cat==="muted") path.setAttribute("stroke-dasharray","2 6");
     if(isSignal) path.setAttribute("filter","url(#glow)");
@@ -486,26 +487,37 @@ document.getElementById("preset").addEventListener("change",e=>{
 document.getElementById("reset").addEventListener("click",resetView);
 
 /* ---- export ---- */
-function serialize(){
+function exportBox(){
+  // whole diagram in its own coordinates (ignores the current zoom/pan), never smaller than the base canvas
+  const b=vp.getBBox(), pad=20;
+  const x=Math.min(0,b.x-pad), y=Math.min(0,b.y-pad);
+  return {x, y, w:Math.max(WF.meta.w,b.x+b.width+pad)-x, h:Math.max(WF.meta.h,b.y+b.height+pad)-y};
+}
+function serialize(box){
   const clone=svg.cloneNode(true);
   clone.removeAttribute("class");
   clone.querySelectorAll(".dim,.sel").forEach(x=>x.classList.remove("dim","sel"));
+  clone.querySelector("#viewport").setAttribute("transform","translate(0 0) scale(1)");
+  // page CSS does not travel with the file: inline what the drawing relies on
+  clone.querySelectorAll(".edge path").forEach(x=>x.setAttribute("fill","none"));
+  clone.setAttribute("font-family",getComputedStyle(document.body).fontFamily);
   const cs=getComputedStyle(root);
   const bg=cs.getPropertyValue("--bg").trim();
-  const bgRect=el("rect",{x:0,y:0,width:WF.meta.w,height:WF.meta.h,fill:bg});
+  const bgRect=el("rect",{x:box.x,y:box.y,width:box.w,height:box.h,fill:bg});
   clone.insertBefore(bgRect, clone.firstChild.nextSibling);
-  clone.setAttribute("width",WF.meta.w); clone.setAttribute("height",WF.meta.h);
+  clone.setAttribute("viewBox",`${box.x} ${box.y} ${box.w} ${box.h}`);
+  clone.setAttribute("width",box.w); clone.setAttribute("height",box.h);
   return '<?xml version="1.0" encoding="UTF-8"?>\n'+new XMLSerializer().serializeToString(clone);
 }
 function dl(name,blob){ const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1500); }
 document.getElementById("svgbtn").addEventListener("click",()=>{
-  dl("book-publisher-workflow.svg", new Blob([serialize()],{type:"image/svg+xml"}));
+  dl("book-publisher-workflow.svg", new Blob([serialize(exportBox())],{type:"image/svg+xml"}));
 });
 document.getElementById("pngbtn").addEventListener("click",()=>{
-  const scale=2, s=serialize();
+  const scale=2, box=exportBox(), s=serialize(box);
   const img=new Image();
   img.onload=()=>{
-    const c=document.createElement("canvas"); c.width=WF.meta.w*scale; c.height=WF.meta.h*scale;
+    const c=document.createElement("canvas"); c.width=box.w*scale; c.height=box.h*scale;
     const ctx=c.getContext("2d"); ctx.scale(scale,scale); ctx.drawImage(img,0,0);
     c.toBlob(b=>dl("book-publisher-workflow.png",b),"image/png");
   };

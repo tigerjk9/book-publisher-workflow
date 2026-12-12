@@ -19,18 +19,67 @@ REQUIRED_TEXT = (
     "writing_style",
     "publishing_route",
 )
-PLACEHOLDERS = ("working title", "define the ", "replace with", "describe the ")
+# Exact placeholder texts shipped by init_project.py, references/project-schema.md,
+# and assets/templates/brief.md. Matching whole sentences (instead of generic
+# phrases such as "describe the") avoids flagging real prose.
+FIELD_PLACEHOLDERS = {
+    "working title",
+    "define the primary reader",
+    "define the promised reader change",
+    "define voice and conventions",
+    "who this book serves",
+    "what changes for the reader",
+    "describe the voice and conventions",
+}
+BRIEF_PLACEHOLDERS = (
+    "replace with the working title",
+    "describe the primary reader, their current situation, and what they already know",
+    "state the practical or intellectual change the reader should experience",
+    "list what the book covers and what it intentionally leaves out",
+    "describe tone, point of view, terminology, examples, and formatting rules",
+)
+JSON_TYPES = {list: "an array", str: "a string", int: "a number", float: "a number",
+              bool: "a boolean", type(None): "null"}
+
+
+def read_text(path: Path, label: str, errors: list[str]) -> str | None:
+    """Read UTF-8 text (BOM allowed); record a readable error instead of raising."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        errors.append(f"missing {label}")
+    except IsADirectoryError:
+        errors.append(f"{label} must be a file, not a directory")
+    except UnicodeDecodeError as exc:
+        errors.append(f"{label} is not valid UTF-8 text: {exc.reason} at byte {exc.start}")
+    except OSError as exc:
+        errors.append(f"cannot read {label}: {exc.strerror or exc}")
+    return None
+
+
+def load_state(root: Path) -> tuple[dict | None, list[str]]:
+    if not root.exists():
+        return None, [f"project directory does not exist: {root}"]
+    if not root.is_dir():
+        return None, [f"project path is not a directory: {root}"]
+    errors: list[str] = []
+    raw = read_text(root / "book-project.json", "book-project.json", errors)
+    if raw is None:
+        return None, errors
+    try:
+        state = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return None, [f"invalid book-project.json: {exc}"]
+    if not isinstance(state, dict):
+        kind = JSON_TYPES.get(type(state), type(state).__name__)
+        return None, [f"book-project.json must contain a JSON object, not {kind}"]
+    return state, []
 
 
 def validate(root: Path) -> list[str]:
-    errors: list[str] = []
-    state_path = root / "book-project.json"
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return ["missing book-project.json"]
-    except json.JSONDecodeError as exc:
-        return [f"invalid book-project.json: {exc}"]
+    state, errors = load_state(root)
+    if state is None:
+        return errors
 
     if state.get("schema_version") != 1:
         errors.append("schema_version must be 1")
@@ -84,6 +133,8 @@ def validate(root: Path) -> list[str]:
     for relative in ("brief.md", "manuscript", "research", "plan", "qa", "assets", "dist"):
         if not (root / relative).exists():
             errors.append(f"missing {relative}")
+    if (root / "brief.md").is_dir():
+        errors.append("brief.md must be a file, not a directory")
 
     if isinstance(stages, dict):
         for stage in STAGES:
@@ -92,7 +143,9 @@ def validate(root: Path) -> list[str]:
 
         if stages.get("draft") == "complete":
             manuscript_dir = root / "manuscript"
-            if manuscript_dir.is_dir() and not any(manuscript_dir.glob("*.md")):
+            if manuscript_dir.is_dir() and not any(
+                path.is_file() for path in manuscript_dir.rglob("*.md")
+            ):
                 errors.append("complete draft requires at least one manuscript Markdown file")
         if stages.get("qa") == "complete":
             qa_dir = root / "qa"
@@ -114,6 +167,47 @@ def validate(root: Path) -> list[str]:
     return errors
 
 
+def warnings_for(root: Path) -> list[str]:
+    """Non-fatal findings, e.g. stage-name typos that would otherwise be ignored."""
+    state, _ = load_state(root)
+    warnings: list[str] = []
+    if state is None:
+        return warnings
+    for section in ("stages", "evidence"):
+        value = state.get(section)
+        if isinstance(value, dict):
+            for key in sorted(set(value) - set(STAGES)):
+                warnings.append(
+                    f"unknown {section} key ignored: {key!r} (expected one of {', '.join(STAGES)})"
+                )
+    return warnings
+
+
+def normalize(text: str) -> str:
+    return " ".join(text.strip().lower().split()).rstrip(".")
+
+
+def placeholder_errors(root: Path) -> list[str]:
+    state, errors = load_state(root)
+    if state is None:
+        return errors
+    for field in REQUIRED_TEXT:
+        value = state.get(field)
+        if isinstance(value, str) and normalize(value) in FIELD_PLACEHOLDERS:
+            errors.append(f"{field} still contains a placeholder: {value.strip()!r}")
+    brief = read_text(root / "brief.md", "brief.md", errors)
+    if brief is not None:
+        for number, line in enumerate(brief.splitlines(), start=1):
+            if line.lstrip().startswith("#"):
+                continue  # template headings such as "## Working title" are kept on purpose
+            lowered = normalize(line)
+            if any(marker in lowered for marker in BRIEF_PLACEHOLDERS):
+                errors.append(
+                    f"brief.md line {number} still contains a placeholder: {line.strip()!r}"
+                )
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project_dir", type=Path)
@@ -122,14 +216,9 @@ def main() -> int:
     root = args.project_dir.resolve()
     errors = validate(root)
     if args.strict and not errors:
-        state = json.loads((root / "book-project.json").read_text(encoding="utf-8"))
-        for field in REQUIRED_TEXT:
-            lowered = state[field].strip().lower()
-            if any(marker in lowered for marker in PLACEHOLDERS):
-                errors.append(f"{field} still contains a placeholder")
-        brief = (root / "brief.md").read_text(encoding="utf-8").lower()
-        if any(marker in brief for marker in PLACEHOLDERS):
-            errors.append("brief.md still contains a placeholder")
+        errors = placeholder_errors(root)
+    for warning in warnings_for(root):
+        print(f"WARNING: {warning}", file=sys.stderr)
     if errors:
         for error in errors:
             print(f"ERROR: {error}", file=sys.stderr)
