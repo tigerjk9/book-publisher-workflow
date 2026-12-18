@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -38,6 +39,10 @@ BRIEF_PLACEHOLDERS = (
     "list what the book covers and what it intentionally leaves out",
     "describe tone, point of view, terminology, examples, and formatting rules",
 )
+# Where requested optional outputs are expected inside dist/ (see references/publishing.md).
+PRESENTATION_SUFFIXES = {".pptx", ".key", ".odp"}
+PRESENTATION_DIRS = {"presentation", "slides", "deck"}
+WEBSITE_DIRS = {"website", "site", "web"}
 JSON_TYPES = {list: "an array", str: "a string", int: "a number", float: "a number",
               bool: "a boolean", type(None): "null"}
 
@@ -110,9 +115,9 @@ def validate(root: Path) -> list[str]:
         evidence = {}
     else:
         for stage in STAGES:
-            entries = evidence.get(stage)
-            if not isinstance(entries, list):
-                errors.append(f"evidence.{stage} must be a list of relative file paths")
+            entries = evidence_list(evidence.get(stage))
+            if entries is None:
+                errors.append(f"evidence.{stage} must be a relative file path or a list of them")
                 continue
             for entry in entries:
                 if not isinstance(entry, str) or not entry.strip():
@@ -138,7 +143,7 @@ def validate(root: Path) -> list[str]:
 
     if isinstance(stages, dict):
         for stage in STAGES:
-            if stages.get(stage) == "complete" and not evidence.get(stage):
+            if stages.get(stage) == "complete" and not evidence_list(evidence.get(stage)):
                 errors.append(f"complete stage requires evidence.{stage}")
 
         if stages.get("draft") == "complete":
@@ -150,8 +155,9 @@ def validate(root: Path) -> list[str]:
         if stages.get("qa") == "complete":
             qa_dir = root / "qa"
             reports = (
-                path for path in qa_dir.glob("*.md")
-                if path.name.lower() != "open-issues.md"
+                path for path in qa_dir.rglob("*")
+                if path.is_file() and path.suffix.lower() == ".md"
+                and path.name.lower() != "open-issues.md"
             ) if qa_dir.is_dir() else ()
             if not any(reports):
                 errors.append("complete qa requires a QA report other than open-issues.md")
@@ -167,6 +173,22 @@ def validate(root: Path) -> list[str]:
     return errors
 
 
+def evidence_list(entries: object) -> list | None:
+    """Evidence may be one path or a list of paths; anything else is invalid (None)."""
+    if isinstance(entries, str):
+        return [entries] if entries.strip() else []
+    if isinstance(entries, list):
+        return entries
+    return None
+
+
+def dist_files(root: Path) -> list[Path]:
+    dist = root / "dist"
+    if not dist.is_dir():
+        return []
+    return [path.relative_to(dist) for path in dist.rglob("*") if path.is_file()]
+
+
 def warnings_for(root: Path) -> list[str]:
     """Non-fatal findings, e.g. stage-name typos that would otherwise be ignored."""
     state, _ = load_state(root)
@@ -180,11 +202,60 @@ def warnings_for(root: Path) -> list[str]:
                 warnings.append(
                     f"unknown {section} key ignored: {key!r} (expected one of {', '.join(STAGES)})"
                 )
+    # Requested optional outputs should exist once the release is claimed complete.
+    stages = state.get("stages")
+    outputs = state.get("outputs")
+    released = state.get("status") == "complete" or (
+        isinstance(stages, dict) and stages.get("release") == "complete"
+    )
+    if released and isinstance(outputs, dict):
+        files = dist_files(root)
+        dirs = lambda path: {part.lower() for part in path.parts[:-1]}
+        if outputs.get("presentation") is True and not any(
+            path.suffix.lower() in PRESENTATION_SUFFIXES or dirs(path) & PRESENTATION_DIRS
+            for path in files
+        ):
+            warnings.append(
+                "outputs.presentation is true but dist/ has no deck "
+                "(expected dist/presentation/ or a .pptx, .key or .odp file)"
+            )
+        if outputs.get("website") is True and not any(
+            dirs(path) & WEBSITE_DIRS
+            or (path.name.lower() == "index.html" and not dirs(path) & PRESENTATION_DIRS)
+            for path in files
+        ):
+            warnings.append(
+                "outputs.website is true but dist/ has no site build "
+                "(expected dist/website/ or an index.html)"
+            )
     return warnings
+
+
+def progress(root: Path) -> list[str]:
+    """One line per stage state plus the stage to resume, for a project that passed validation."""
+    state, _ = load_state(root)
+    if state is None or not isinstance(state.get("stages"), dict):
+        return []
+    stages = state["stages"]
+    # Keep the separators ASCII: "·" crashed print() on cp932/ascii consoles right after PASS.
+    lines = ["Stages: " + ", ".join(f"{name} {stages.get(name)}" for name in STAGES)]
+    pending = [name for name in STAGES if stages.get(name) != "complete"]
+    if not pending:
+        lines.append("Next: all stages complete")
+    else:
+        name = pending[0]
+        detail = "; see qa/open-issues.md" if stages.get(name) == "blocked" else ""
+        lines.append(f"Next: {name} ({stages.get(name)}{detail})")
+    return lines
 
 
 def normalize(text: str) -> str:
     return " ".join(text.strip().lower().split()).rstrip(".")
+
+
+def bare(text: str) -> str:
+    """Placeholder text with edits that do not replace it, e.g. "Working title (draft 2)"."""
+    return normalize(re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", text))
 
 
 def placeholder_errors(root: Path) -> list[str]:
@@ -193,7 +264,9 @@ def placeholder_errors(root: Path) -> list[str]:
         return errors
     for field in REQUIRED_TEXT:
         value = state.get(field)
-        if isinstance(value, str) and normalize(value) in FIELD_PLACEHOLDERS:
+        if isinstance(value, str) and (
+            normalize(value) in FIELD_PLACEHOLDERS or bare(value) in FIELD_PLACEHOLDERS
+        ):
             errors.append(f"{field} still contains a placeholder: {value.strip()!r}")
     brief = read_text(root / "brief.md", "brief.md", errors)
     if brief is not None:
@@ -224,6 +297,8 @@ def main() -> int:
             print(f"ERROR: {error}", file=sys.stderr)
         return 1
     print(f"PASS: valid book project at {root}")
+    for line in progress(root):
+        print(line)
     return 0
 
 

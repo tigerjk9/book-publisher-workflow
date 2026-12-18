@@ -113,8 +113,20 @@ npx skills add tigerjk9/book-publisher-workflow
 
 AI에게 다음처럼 요청합니다.
 
+Codex:
+
 ~~~text
 $book-publisher로 비개발자를 위한 실습서 프로젝트를 시작해 줘.
+~~~
+
+Claude Code에서는 슬래시 명령으로 부르거나, 책 프로젝트 이야기를 꺼내면 스킬이 자동으로 쓰입니다.
+
+~~~text
+/book-publisher 비개발자를 위한 실습서 프로젝트를 시작해 줘.
+~~~
+
+~~~text
+./my-book 프로젝트를 이어서 진행해 줘. 어디까지 했는지부터 확인해 줘.
 ~~~
 
 새 프로젝트를 직접 초기화할 수도 있습니다.
@@ -131,6 +143,14 @@ Windows PowerShell:
 ~~~powershell
 py -3 skills/book-publisher/scripts/init_project.py ./my-book --title "My Book" --language ko
 py -3 skills/book-publisher/scripts/validate_project.py ./my-book
+~~~
+
+검증을 통과하면 단계별 상태와 이어서 할 단계를 함께 보여 줍니다.
+
+~~~text
+PASS: valid book project at /path/to/my-book
+Stages: brief in_progress, research not_started, plan not_started, draft not_started, qa not_started, release not_started
+Next: brief (in_progress)
 ~~~
 
 초기화 직후의 일반 검증은 프로젝트 구조를 확인합니다. 브리프의 자리표시자까지 모두 제거했는지 확인하려면 --strict를 추가합니다.
@@ -159,9 +179,11 @@ my-book/
 ├── qa/
 ├── assets/
 └── dist/
+    ├── presentation/   (발표자료를 요청한 경우)
+    └── website/        (웹사이트를 요청한 경우)
 ~~~
 
-manuscript/가 원고의 기준본이며, dist/에는 그 기준본에서 만든 PDF·전자책·발표자료·웹 배포 파일을 둡니다.
+manuscript/가 원고의 기준본이며, dist/에는 그 기준본에서 만든 PDF·전자책·발표자료·웹 배포 파일을 둡니다. 출간 단계를 complete로 바꾼 뒤 요청한 발표자료나 웹사이트가 dist/에 없으면 검증기가 WARNING으로 알려 줍니다.
 
 ## 설계 원칙
 
