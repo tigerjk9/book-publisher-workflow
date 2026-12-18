@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Book-Publisher 워크플로우 · 인터랙티브 도식</title>
-<meta name="description" content="AI 다중 에이전트 집필부터 Puvles 사람 검토 게이트, 책 웹·PPT·발표자료 사이트까지 — Book-Publisher 출판 파이프라인을 탐색하는 인터랙티브 도식." />
+<meta name="description" content="Brief·Research·Plan·Draft·Editorial QA·Release 6단계 완료 게이트와 선택 발표자료·웹사이트까지 — 완료 근거(evidence)를 남기며 진행하는 Book Publisher 워크플로우를 탐색하는 인터랙티브 도식." />
 <style>
   :root{
     --bg:#0f1420; --bg2:#0b0f18; --surface:#181f2e; --surface2:#1f2838;
@@ -97,6 +97,16 @@
     aside.panel{width:auto; flex:0 0 auto; max-height:44vh; border-left:none; border-top:1px solid var(--line)}
     .brand h1{font-size:14px}
   }
+  /* 좁은 화면: 도식을 한 줄로 세우고 글자 크기를 지킨 채 위아래로 밀어 본다 */
+  .stage.compact{overflow-y:auto; -webkit-overflow-scrolling:touch}
+  svg#diagram.compact{height:auto; touch-action:pan-y; cursor:default}
+  .narrow-only{display:none}
+  /* 안내문은 실제 배치(JS가 정한 compact)를 따른다. 뷰포트 폭과 무대 폭이 다를 수 있다 */
+  html.compact .wide-only{display:none}
+  html.compact .narrow-only{display:inline}
+  @media (max-width:600px){
+    aside.panel{max-height:36vh}
+  }
 </style>
 </head>
 <body>
@@ -127,7 +137,7 @@
       <div class="scroll" id="detail">
         <p class="p-kicker">안내</p>
         <p class="p-title">단계를 선택하세요</p>
-        <p class="p-hint">각 노드를 클릭하면 그 단계의 완료 근거와 산출물을 볼 수 있습니다. 노드에 마우스를 올리면 연결된 경로가 강조됩니다. 마우스 휠로 확대/축소, 빈 곳을 끌어 이동합니다.</p>
+        <p class="p-hint">각 노드를 클릭하면 그 단계의 완료 근거와 산출물을 볼 수 있습니다. 노드에 마우스를 올리면 연결된 경로가 강조됩니다. <span class="wide-only">마우스 휠로 확대/축소, 빈 곳을 끌어 이동합니다.</span><span class="narrow-only">도식은 위아래로 밀어 봅니다. 바로 아래로 이어지지 않는 연결은 오른쪽 선을 따라 이어집니다. 마우스에서는 Ctrl+휠로 확대합니다.</span></p>
       </div>
       <div class="legend" id="legend"></div>
     </aside>
@@ -278,7 +288,79 @@ const NW=232, NH=64, DW=170, DH=96, GW=250, GH=70;
 const el=(t,a={})=>{const e=document.createElementNS(SVGNS,t); for(const k in a) e.setAttribute(k,a[k]); return e;};
 const root=document.documentElement;
 const svg=document.getElementById("diagram");
+const stageEl=document.getElementById("stage");
 const byId=Object.fromEntries(WF.nodes.map(n=>[n.id,n]));
+
+/* ---- compact layout (narrow screens) ----
+ * 넓은 배치를 폭 390px 화면에 그대로 맞추면 글자가 5px 안팎으로 줄어든다.
+ * 무대 폭이 COMPACT_PX보다 좁으면 노드를 원래의 위→아래, 왼→오른 순서대로 한 줄로 세우고
+ * 무대를 세로로 스크롤한다. 바로 아래 노드로 가는 연결은 곧게, 그 밖의 연결은 오른쪽 통로를
+ * 따라 내려가 도착 노드 옆으로 들어간다. 겹치는 구간의 연결은 서로 다른 통로를 쓴다.
+ * 어떤 도식 데이터(WF)에도 같은 규칙이 적용되고, 데이터 자체는 바꾸지 않는다. */
+const COMPACT_PX=600, ROW_GAP=46, LANE0=22, LANE_STEP=16;
+WF.nodes.forEach(n=>{ n.cx0=n.cx; n.y0=n.y; });
+let compact=false, lane={}, port={}, laneX0=0, labelAt={};
+const labelW=e=>e.label.length*11+12;   // render()의 이름표 폭과 같은 식
+function applyLayout(){
+  WF.nodes.forEach(n=>{ n.cx=n.cx0; n.y=n.y0; });
+  lane={}; port={}; labelAt={};
+  if(!compact) return;
+  const order=[...WF.nodes].sort((a,b)=>a.y0-b.y0||a.cx0-b.cx0), at={};
+  // 외길(나가는 선 하나 → 들어오는 선 하나)은 끊지 않고 바로 아래에 붙인다
+  const outs=id=>WF.edges.filter(e=>e.f===id), ins=id=>WF.edges.filter(e=>e.t===id);
+  for(let k=0;k<order.length;k++){
+    const o=outs(order[k].id); if(o.length!==1) continue;
+    const m=byId[o[0].t], j=order.indexOf(m);
+    if(j>k+1 && ins(m.id).length===1){ order.splice(j,1); order.splice(k+1,0,m); }
+  }
+  let y=order[0].y0;
+  order.forEach((n,i)=>{ n.cx=WF.meta.w/2; n.y=y; at[n.id]=i; y+=dims(n).h+ROW_GAP; });
+  // 짧은 구간부터 가장 안쪽 통로에. 양 끝 노드를 같이 쓰는 연결도 같은 통로에 두지 않는다
+  const far=WF.edges.map((e,i)=>({i, lo:Math.min(at[e.f],at[e.t]), hi:Math.max(at[e.f],at[e.t]), down:at[e.t]>at[e.f]}))
+    .filter(x=>!(x.down && x.hi===x.lo+1))
+    .sort((p,q)=>(p.hi-p.lo)-(q.hi-q.lo)||p.lo-q.lo);
+  const used=[];
+  far.forEach(x=>{
+    let l=0; while((used[l]||[]).some(r=>!(x.hi<r.lo||x.lo>r.hi))) l++;
+    (used[l]=used[l]||[]).push(x); lane[x.i]=l;
+  });
+  // 한 노드 오른쪽에 여러 선이 닿으면 높이를 나눠 겹치지 않게: 위에는 들어오는 선, 아래에는 나가는 선
+  WF.nodes.forEach(n=>{
+    const inn=far.filter(x=>WF.edges[x.i].t===n.id).sort((p,q)=>lane[p.i]-lane[q.i]);
+    const out=far.filter(x=>WF.edges[x.i].f===n.id).sort((p,q)=>lane[q.i]-lane[p.i]);
+    const all=[...inn.map(x=>["t",x.i]), ...out.map(x=>["f",x.i])];
+    const step=Math.min(16, dims(n).h*0.8/Math.max(1,all.length-1));
+    all.forEach(([end,i],k)=>{ (port[i]=port[i]||{})[end]=(k-(all.length-1)/2)*step; });
+  });
+  // 곧은 선의 긴 이름표가 통로를 덮지 않도록 통로 시작점을 필요한 만큼 밀어 둔다
+  laneX0=colRight()+LANE0;
+  WF.edges.forEach((e,i)=>{ if(!(i in lane) && e.label) laneX0=Math.max(laneX0, WF.meta.w/2+12+labelW(e)+10); });
+  // 이름표끼리 겹치면 아래로 비켜 둔다
+  const raw=WF.edges.map((e,i)=>e.label?{i, w:labelW(e), ...pathFor(e)}:null).filter(Boolean).sort((p,q)=>p.ly-q.ly);
+  const placed=[];
+  raw.forEach(r=>{
+    let y=r.ly, hit;
+    while((hit=placed.find(o=>Math.abs(o.lx-r.lx)<(o.w+r.w)/2+4 && Math.abs(o.ly-y)<20))) y=hit.ly+20;
+    placed.push({lx:r.lx, ly:y, w:r.w}); labelAt[r.i]={lx:r.lx, ly:y};
+  });
+}
+function rightX(n, dy){   // 노드 오른쪽 변 위의 점(마름모는 비스듬한 변을 따른다)
+  const b=box(n);
+  return n.shape==="diamond" ? b.cx+b.w/2*(1-2*Math.abs(dy)/b.h) : b.x+b.w;
+}
+function colRight(){ return WF.meta.w/2+Math.max(...WF.nodes.map(n=>dims(n).w))/2; }
+function viewBox(){
+  if(!compact) return {x:0, y:0, w:WF.meta.w, h:WF.meta.h};
+  const bs=WF.nodes.map(n=>box(n)), pad=14;
+  let x1=Math.max(...bs.map(b=>b.x+b.w));
+  WF.edges.forEach((e,i)=>{
+    if(i in lane) x1=Math.max(x1, laneX0+lane[i]*LANE_STEP);
+    if(e.label){ const p=pathFor(e); x1=Math.max(x1, p.lx+labelW(e)/2); }
+  });
+  const x0=Math.min(...bs.map(b=>b.x))-pad;
+  const y0=Math.min(...bs.map(b=>b.y))-pad, y1=Math.max(...bs.map(b=>b.y+b.h))+pad;
+  return {x:x0, y:y0, w:x1+pad-x0, h:y1-y0};
+}
 
 function dims(n){
   if(n.shape==="diamond") return {w:DW,h:DH};
@@ -302,6 +384,17 @@ function anchor(n, side){
 }
 function pathFor(e){
   const a=byId[e.f], b=byId[e.t];
+  if(compact){
+    const ab=box(a), bb=box(b), i=WF.edges.indexOf(e), tw=e.label?labelW(e):0, L=labelAt[i];
+    if(!(i in lane)){
+      // 바로 아래 노드: 곧은 선, 이름표는 선 오른쪽
+      return {d:`M ${ab.cx} ${ab.y+ab.h} L ${bb.cx} ${bb.y}`, lx:L?L.lx:ab.cx+12+tw/2, ly:L?L.ly:(ab.y+ab.h+bb.y)/2};
+    }
+    // 통로: 출발 노드 오른쪽 → 통로 → 도착 노드 오른쪽. 이름표는 도착 노드 옆(노드에 가리지 않게)
+    const gx=laneX0+lane[i]*LANE_STEP, fy=port[i].f, ty=port[i].t;
+    return {d:`M ${rightX(a,fy)} ${ab.cy+fy} H ${gx} V ${bb.cy+ty} H ${rightX(b,ty)}`,
+            lx:L?L.lx:Math.max(gx, colRight()+6+tw/2), ly:L?L.ly:bb.cy+ty-16};
+  }
   const fs=e.fs||"bottom", ts=e.ts||"top";
   const [x0,y0]=anchor(a,fs), [x1,y1]=anchor(b,ts);
   let mid;
@@ -324,8 +417,15 @@ let vp; // viewport group
 function render(){
   const preset=root.getAttribute("data-preset");
   while(svg.firstChild) svg.removeChild(svg.firstChild);
-  svg.setAttribute("viewBox",`0 0 ${WF.meta.w} ${WF.meta.h}`);
-  svg.setAttribute("preserveAspectRatio","xMidYMid meet");
+  const VB=viewBox();
+  svg.setAttribute("viewBox",`${VB.x} ${VB.y} ${VB.w} ${VB.h}`);
+  svg.setAttribute("preserveAspectRatio",compact?"xMidYMin meet":"xMidYMid meet");
+  svg.classList.toggle("compact",compact);
+  stageEl.classList.toggle("compact",compact);
+  root.classList.toggle("compact",compact);
+  svg.style.height=compact?(stageEl.clientWidth*VB.h/VB.w)+"px":"";
+  // 높이가 생기면 세로 스크롤바가 폭을 가져갈 수 있다. 줄어든 폭으로 한 번 더 맞춘다
+  if(compact) svg.style.height=(stageEl.clientWidth*VB.h/VB.w)+"px";
 
   const cs=getComputedStyle(root);
   const surface=cs.getPropertyValue("--surface").trim();
@@ -352,7 +452,8 @@ function render(){
     defs.appendChild(m);
   });
   if(isSignal){
-    const f=el("filter",{id:"glow", x:"-40%", y:"-40%", width:"180%", height:"180%"});
+    // userSpaceOnUse: straight vertical edges have a zero-width bbox, which would empty an objectBoundingBox region
+    const f=el("filter",{id:"glow", filterUnits:"userSpaceOnUse", x:Math.min(0,VB.x)-40, y:Math.min(0,VB.y)-40, width:Math.max(WF.meta.w,VB.w)+80, height:Math.max(WF.meta.h,VB.y+VB.h)+80});
     f.appendChild(el("feGaussianBlur",{stdDeviation:"2.4", result:"b"}));
     const mg=el("feMerge"); mg.appendChild(el("feMergeNode",{in:"b"})); mg.appendChild(el("feMergeNode",{in:"SourceGraphic"}));
     f.appendChild(mg); defs.appendChild(f);
@@ -365,18 +466,20 @@ function render(){
   // grid (blueprint)
   if(grid && grid!=="transparent"){
     const g=el("g",{class:"gridlayer"});
-    for(let x=0;x<=WF.meta.w;x+=40) g.appendChild(el("line",{x1:x,y1:0,x2:x,y2:WF.meta.h,stroke:grid,"stroke-width":x%200===0?1:.5}));
-    for(let y=0;y<=WF.meta.h;y+=40) g.appendChild(el("line",{x1:0,y1:y,x2:WF.meta.w,y2:y,stroke:grid,"stroke-width":y%200===0?1:.5}));
+    const gx0=Math.floor(Math.min(0,VB.x)/40)*40, gy0=Math.floor(Math.min(0,VB.y)/40)*40;
+    const gx1=Math.max(WF.meta.w,VB.x+VB.w), gy1=Math.max(WF.meta.h,VB.y+VB.h);
+    for(let x=gx0;x<=gx1;x+=40) g.appendChild(el("line",{x1:x,y1:gy0,x2:x,y2:gy1,stroke:grid,"stroke-width":x%200===0?1:.5}));
+    for(let y=gy0;y<=gy1;y+=40) g.appendChild(el("line",{x1:gx0,y1:y,x2:gx1,y2:y,stroke:grid,"stroke-width":y%200===0?1:.5}));
     vp.appendChild(g);
   }
 
   // edges
-  const eLayer=el("g"); vp.appendChild(eLayer);
+  const eLayer=el("g"), lLayer=el("g"); vp.appendChild(eLayer); vp.appendChild(lLayer);
   WF.edges.forEach((e,i)=>{
     const col=isBlue?(e.cat==="gate"?cats.gate:mono):cats[e.cat];
     const g=el("g",{class:"edge","data-ei":i});
     const p=pathFor(e);
-    const path=el("path",{class:"flow", d:p.d, stroke:col, "stroke-width":e.cat==="muted"?1.8:2.2,
+    const path=el("path",{class:"flow", d:p.d, fill:"none", stroke:col, "stroke-width":e.cat==="muted"?1.8:2.2,
       "stroke-linejoin":"round","stroke-linecap":"round","marker-end":"url(#arw-"+e.cat+")"});
     if(e.cat==="muted") path.setAttribute("stroke-dasharray","2 6");
     if(isSignal) path.setAttribute("filter","url(#glow)");
@@ -386,7 +489,9 @@ function render(){
       const tw=e.label.length*11+12;
       lg.appendChild(el("rect",{x:p.lx-tw/2, y:p.ly-11, width:tw, height:18, rx:9, fill:surface, stroke:line, "stroke-width":1, opacity:.96}));
       const tx=el("text",{x:p.lx, y:p.ly+2.5, "text-anchor":"middle", "font-size":11, fill:muted, "font-weight":600}); tx.textContent=e.label;
-      lg.appendChild(tx); g.appendChild(lg);
+      lg.appendChild(tx);
+      // 좁은 배치에서는 이름표를 모든 선 위에 그려 다른 통로 선이 글자를 덮지 않게 한다
+      if(compact){ lg.setAttribute("data-ei",i); lLayer.appendChild(lg); } else g.appendChild(lg);
     }
     eLayer.appendChild(g);
   });
@@ -443,12 +548,12 @@ function render(){
 
 /* ---- interactivity ---- */
 function clearHi(){
-  svg.querySelectorAll(".node,.edge").forEach(x=>x.classList.remove("dim"));
+  svg.querySelectorAll(".node,.edge,.edgelabel").forEach(x=>x.classList.remove("dim"));
 }
 function highlight(id){
   const keep=new Set(["n:"+id]); adj[id].forEach(k=>keep.add(k));
   svg.querySelectorAll(".node").forEach(x=>{ if(!keep.has("n:"+x.dataset.id)) x.classList.add("dim"); });
-  svg.querySelectorAll(".edge").forEach(x=>{ if(!keep.has("e:"+x.dataset.ei)) x.classList.add("dim"); });
+  svg.querySelectorAll(".edge,.edgelabel[data-ei]").forEach(x=>{ if(!keep.has("e:"+x.dataset.ei)) x.classList.add("dim"); });
 }
 let selId=null;
 function select(id){
@@ -494,24 +599,25 @@ let tx=0,ty=0,k=1, panning=false, sx=0,sy=0, moved=false;
 function applyTransform(){ if(vp) vp.setAttribute("transform",`translate(${tx} ${ty}) scale(${k})`); }
 function restoreTransform(){ applyTransform(); }
 function resetView(){ tx=0;ty=0;k=1; applyTransform(); }
+function unitsPerPx(rect){ const VB=viewBox(); return Math.max(VB.w/rect.width, VB.h/rect.height); }
 svg.addEventListener("wheel",ev=>{
+  if(compact && !ev.ctrlKey) return;   // 좁은 화면: 휠은 무대 스크롤에 맡기고 Ctrl+휠만 확대
   ev.preventDefault();
   const rect=svg.getBoundingClientRect();
-  const vb=WF.meta.w/rect.width; // svg user units per px (x); assume uniform via viewBox meet
-  const scaleY=WF.meta.h/rect.height;
-  const s=Math.max(vb,scaleY);
-  const px=(ev.clientX-rect.left)*s, py=(ev.clientY-rect.top)*s;
+  const s=unitsPerPx(rect), VB=viewBox();   // svg user units per px; assume uniform via viewBox meet
+  const px=VB.x+(ev.clientX-rect.left)*s, py=VB.y+(ev.clientY-rect.top)*s;
   const f=ev.deltaY<0?1.12:1/1.12;
   const nk=Math.min(4,Math.max(.4,k*f));
   tx=px-(px-tx)*(nk/k); ty=py-(py-ty)*(nk/k); k=nk; applyTransform();
 },{passive:false});
 svg.addEventListener("pointerdown",ev=>{
   if(ev.target.closest(".node")) return;
+  if(compact && ev.pointerType!=="mouse") return;   // 손가락으로 밀면 무대가 스크롤된다
   panning=true; moved=false; sx=ev.clientX; sy=ev.clientY; svg.classList.add("grab"); svg.setPointerCapture(ev.pointerId);
 });
 svg.addEventListener("pointermove",ev=>{
   if(!panning) return;
-  const rect=svg.getBoundingClientRect(); const s=Math.max(WF.meta.w/rect.width,WF.meta.h/rect.height);
+  const rect=svg.getBoundingClientRect(); const s=unitsPerPx(rect);
   const dx=(ev.clientX-sx)*s, dy=(ev.clientY-sy)*s;
   if(Math.abs(ev.clientX-sx)+Math.abs(ev.clientY-sy)>4) moved=true;
   tx+=dx; ty+=dy; sx=ev.clientX; sy=ev.clientY; applyTransform();
@@ -539,26 +645,39 @@ document.getElementById("preset").addEventListener("change",e=>{
 document.getElementById("reset").addEventListener("click",resetView);
 
 /* ---- export ---- */
-function serialize(){
+function exportBox(){
+  // whole diagram in its own coordinates (ignores the current zoom/pan), never smaller than the base canvas
+  const b=vp.getBBox(), pad=20;
+  if(compact){ const VB=viewBox(); return {x:VB.x, y:VB.y, w:VB.w, h:VB.h}; }   // 좁은 배치는 보이는 그대로 내보낸다
+  const x=Math.min(0,b.x-pad), y=Math.min(0,b.y-pad);
+  return {x, y, w:Math.max(WF.meta.w,b.x+b.width+pad)-x, h:Math.max(WF.meta.h,b.y+b.height+pad)-y};
+}
+function serialize(box){
   const clone=svg.cloneNode(true);
   clone.removeAttribute("class");
+  clone.removeAttribute("style");   // 좁은 배치에서 붙인 화면 높이가 파일에 따라가지 않게
   clone.querySelectorAll(".dim,.sel").forEach(x=>x.classList.remove("dim","sel"));
+  clone.querySelector("#viewport").setAttribute("transform","translate(0 0) scale(1)");
+  // page CSS does not travel with the file: inline what the drawing relies on
+  clone.querySelectorAll(".edge path").forEach(x=>x.setAttribute("fill","none"));
+  clone.setAttribute("font-family",getComputedStyle(document.body).fontFamily);
   const cs=getComputedStyle(root);
   const bg=cs.getPropertyValue("--bg").trim();
-  const bgRect=el("rect",{x:0,y:0,width:WF.meta.w,height:WF.meta.h,fill:bg});
+  const bgRect=el("rect",{x:box.x,y:box.y,width:box.w,height:box.h,fill:bg});
   clone.insertBefore(bgRect, clone.firstChild.nextSibling);
-  clone.setAttribute("width",WF.meta.w); clone.setAttribute("height",WF.meta.h);
+  clone.setAttribute("viewBox",`${box.x} ${box.y} ${box.w} ${box.h}`);
+  clone.setAttribute("width",box.w); clone.setAttribute("height",box.h);
   return '<?xml version="1.0" encoding="UTF-8"?>\n'+new XMLSerializer().serializeToString(clone);
 }
 function dl(name,blob){ const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1500); }
 document.getElementById("svgbtn").addEventListener("click",()=>{
-  dl("book-publisher-workflow.svg", new Blob([serialize()],{type:"image/svg+xml"}));
+  dl("book-publisher-workflow.svg", new Blob([serialize(exportBox())],{type:"image/svg+xml"}));
 });
 document.getElementById("pngbtn").addEventListener("click",()=>{
-  const scale=2, s=serialize();
+  const scale=2, box=exportBox(), s=serialize(box);
   const img=new Image();
   img.onload=()=>{
-    const c=document.createElement("canvas"); c.width=WF.meta.w*scale; c.height=WF.meta.h*scale;
+    const c=document.createElement("canvas"); c.width=box.w*scale; c.height=box.h*scale;
     const ctx=c.getContext("2d"); ctx.scale(scale,scale); ctx.drawImage(img,0,0);
     c.toBlob(b=>dl("book-publisher-workflow.png",b),"image/png");
   };
@@ -571,7 +690,17 @@ if(WF.meta.title) document.querySelector(".brand h1").textContent=WF.meta.title;
 if(WF.meta.subtitle) document.querySelector(".brand p").textContent=WF.meta.subtitle;
 if(WF.meta.foot) document.getElementById("footnote").textContent=WF.meta.foot;
 renderLegend();
+function decideLayout(){
+  const want=stageEl.clientWidth>0 && stageEl.clientWidth<COMPACT_PX;
+  if(want!==compact){ compact=want; applyLayout(); tx=0; ty=0; k=1; return true; }
+  return false;
+}
+decideLayout();
 render();
+let rsz=0;
+window.addEventListener("resize",()=>{ cancelAnimationFrame(rsz); rsz=requestAnimationFrame(()=>{
+  if(decideLayout()||compact) render();   // 좁은 배치는 폭에 맞춰 높이를 다시 잡는다
+}); });
 window.__wfReady=true;
 </script>
 </body>
