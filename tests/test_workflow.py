@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -216,7 +217,6 @@ class ValidatorRobustnessTests(unittest.TestCase):
         self.assertFalse((self.target.parent / "other").exists())
 
 
-
 def write_files(target: Path, files: dict[str, str]) -> None:
     for relative, content in files.items():
         path = target / relative
@@ -224,7 +224,7 @@ def write_files(target: Path, files: dict[str, str]) -> None:
         path.write_text(content, encoding="utf-8")
 
 
-class SecondVisitTests(unittest.TestCase):
+class EvidenceOutputsAndProgressTests(unittest.TestCase):
     """Evidence shapes, nested QA reports, partial placeholders, output checks, progress lines."""
 
     def setUp(self) -> None:
@@ -323,6 +323,22 @@ class SecondVisitTests(unittest.TestCase):
         )
         self.assertNotIn("WARNING", result.stderr)
 
+    def test_slides_index_html_is_not_a_website(self) -> None:
+        result = self.released({"presentation": True, "website": True},
+                               {"dist/presentation/index.html": "<!doctype html>\n"})
+        self.assertNotIn("outputs.presentation", result.stderr)
+        self.assertIn("WARNING: outputs.website is true but dist/ has no site build", result.stderr)
+
+    def test_uppercase_md_qa_report_counts(self) -> None:
+        write_files(self.target, {"qa/passes/STRUCTURE.MD": "# Structure pass\n"})
+        update_state(
+            self.target,
+            stages={**{stage: "not_started" for stage in STAGES}, "qa": "complete"},
+            evidence={**{stage: [] for stage in STAGES}, "qa": "qa/passes/STRUCTURE.MD"},
+        )
+        result = run_script(VALIDATE, self.target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_outputs_not_checked_before_release(self) -> None:
         update_state(self.target, outputs={"manuscript": True, "presentation": True, "website": True})
         result = run_script(VALIDATE, self.target)
@@ -336,8 +352,17 @@ class SecondVisitTests(unittest.TestCase):
         )
         result = run_script(VALIDATE, self.target)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Stages: brief complete · research blocked · plan not_started", result.stdout)
-        self.assertIn("Next: research (blocked) (see qa/open-issues.md)", result.stdout)
+        self.assertIn("Stages: brief complete, research blocked, plan not_started", result.stdout)
+        self.assertIn("Next: research (blocked; see qa/open-issues.md)", result.stdout)
+
+    def test_pass_output_is_ascii_safe(self) -> None:
+        if not str(self.target).isascii():
+            self.skipTest("temporary path is not ASCII; the PASS line repeats the path")
+        env = {**os.environ, "PYTHONIOENCODING": "ascii"}
+        result = subprocess.run([sys.executable, str(VALIDATE), str(self.target)],
+                                capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Next: brief", result.stdout)
 
     def test_pass_reports_all_complete(self) -> None:
         result = self.released({}, {})

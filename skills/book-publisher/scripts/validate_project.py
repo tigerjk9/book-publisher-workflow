@@ -155,8 +155,9 @@ def validate(root: Path) -> list[str]:
         if stages.get("qa") == "complete":
             qa_dir = root / "qa"
             reports = (
-                path for path in qa_dir.rglob("*.md")
-                if path.is_file() and path.name.lower() != "open-issues.md"
+                path for path in qa_dir.rglob("*")
+                if path.is_file() and path.suffix.lower() == ".md"
+                and path.name.lower() != "open-issues.md"
             ) if qa_dir.is_dir() else ()
             if not any(reports):
                 errors.append("complete qa requires a QA report other than open-issues.md")
@@ -219,7 +220,9 @@ def warnings_for(root: Path) -> list[str]:
                 "(expected dist/presentation/ or a .pptx, .key or .odp file)"
             )
         if outputs.get("website") is True and not any(
-            path.name.lower() == "index.html" or dirs(path) & WEBSITE_DIRS for path in files
+            dirs(path) & WEBSITE_DIRS
+            or (path.name.lower() == "index.html" and not dirs(path) & PRESENTATION_DIRS)
+            for path in files
         ):
             warnings.append(
                 "outputs.website is true but dist/ has no site build "
@@ -234,14 +237,15 @@ def progress(root: Path) -> list[str]:
     if state is None or not isinstance(state.get("stages"), dict):
         return []
     stages = state["stages"]
-    lines = ["Stages: " + " · ".join(f"{name} {stages.get(name)}" for name in STAGES)]
+    # Keep the separators ASCII: "·" crashed print() on cp932/ascii consoles right after PASS.
+    lines = ["Stages: " + ", ".join(f"{name} {stages.get(name)}" for name in STAGES)]
     pending = [name for name in STAGES if stages.get(name) != "complete"]
     if not pending:
         lines.append("Next: all stages complete")
     else:
         name = pending[0]
-        detail = " (see qa/open-issues.md)" if stages.get(name) == "blocked" else ""
-        lines.append(f"Next: {name} ({stages.get(name)}){detail}")
+        detail = "; see qa/open-issues.md" if stages.get(name) == "blocked" else ""
+        lines.append(f"Next: {name} ({stages.get(name)}{detail})")
     return lines
 
 

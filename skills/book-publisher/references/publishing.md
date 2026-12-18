@@ -16,8 +16,8 @@ Never edit only an exported file. Apply content corrections to the approved manu
 Keep each requested output where the validator looks for it:
 
 - Book files (PDF, EPUB and similar) directly in `dist/` or a subfolder of your choice.
-- Presentation in `dist/presentation/`, or any `.pptx`, `.key` or `.odp` file under `dist/`.
-- Website build in `dist/website/`, or any folder under `dist/` that contains an `index.html`.
+- Presentation in `dist/presentation/` (or `dist/slides/`, `dist/deck/`), or any `.pptx`, `.key` or `.odp` file under `dist/`.
+- Website build in `dist/website/` (or `dist/site/`, `dist/web/`), or an `index.html` under `dist/` outside the presentation folders.
 
 ## Export checklist
 

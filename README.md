@@ -149,7 +149,7 @@ py -3 skills/book-publisher/scripts/validate_project.py ./my-book
 
 ~~~text
 PASS: valid book project at /path/to/my-book
-Stages: brief in_progress · research not_started · plan not_started · draft not_started · qa not_started · release not_started
+Stages: brief in_progress, research not_started, plan not_started, draft not_started, qa not_started, release not_started
 Next: brief (in_progress)
 ~~~
 
