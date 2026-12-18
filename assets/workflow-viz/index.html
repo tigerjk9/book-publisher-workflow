@@ -137,7 +137,7 @@
       <div class="scroll" id="detail">
         <p class="p-kicker">안내</p>
         <p class="p-title">단계를 선택하세요</p>
-        <p class="p-hint">각 노드를 클릭하면 그 단계의 완료 근거와 산출물을 볼 수 있습니다. 노드에 마우스를 올리면 연결된 경로가 강조됩니다. <span class="wide-only">마우스 휠로 확대/축소, 빈 곳을 끌어 이동합니다.</span><span class="narrow-only">도식은 위아래로 밀어 봅니다. 바로 아래로 이어지지 않는 연결은 오른쪽 선을 따라 내려갑니다. 마우스에서는 Ctrl+휠로 확대합니다.</span></p>
+        <p class="p-hint">각 노드를 클릭하면 그 단계의 완료 근거와 산출물을 볼 수 있습니다. 노드에 마우스를 올리면 연결된 경로가 강조됩니다. <span class="wide-only">마우스 휠로 확대/축소, 빈 곳을 끌어 이동합니다.</span><span class="narrow-only">도식은 위아래로 밀어 봅니다. 바로 아래로 이어지지 않는 연결은 오른쪽 선을 따라 이어집니다. 마우스에서는 Ctrl+휠로 확대합니다.</span></p>
       </div>
       <div class="legend" id="legend"></div>
     </aside>
@@ -246,11 +246,11 @@ const byId=Object.fromEntries(WF.nodes.map(n=>[n.id,n]));
  * 어떤 도식 데이터(WF)에도 같은 규칙이 적용되고, 데이터 자체는 바꾸지 않는다. */
 const COMPACT_PX=600, ROW_GAP=46, LANE0=22, LANE_STEP=16;
 WF.nodes.forEach(n=>{ n.cx0=n.cx; n.y0=n.y; });
-let compact=false, lane={}, port={};
+let compact=false, lane={}, port={}, laneX0=0, labelAt={};
 const labelW=e=>e.label.length*11+12;   // render()의 이름표 폭과 같은 식
 function applyLayout(){
   WF.nodes.forEach(n=>{ n.cx=n.cx0; n.y=n.y0; });
-  lane={}; port={};
+  lane={}; port={}; labelAt={};
   if(!compact) return;
   const order=[...WF.nodes].sort((a,b)=>a.y0-b.y0||a.cx0-b.cx0), at={};
   // 외길(나가는 선 하나 → 들어오는 선 하나)은 끊지 않고 바로 아래에 붙인다
@@ -276,8 +276,19 @@ function applyLayout(){
     const inn=far.filter(x=>WF.edges[x.i].t===n.id).sort((p,q)=>lane[p.i]-lane[q.i]);
     const out=far.filter(x=>WF.edges[x.i].f===n.id).sort((p,q)=>lane[q.i]-lane[p.i]);
     const all=[...inn.map(x=>["t",x.i]), ...out.map(x=>["f",x.i])];
-    const step=Math.min(12, dims(n).h*0.6/Math.max(1,all.length-1));
+    const step=Math.min(16, dims(n).h*0.8/Math.max(1,all.length-1));
     all.forEach(([end,i],k)=>{ (port[i]=port[i]||{})[end]=(k-(all.length-1)/2)*step; });
+  });
+  // 곧은 선의 긴 이름표가 통로를 덮지 않도록 통로 시작점을 필요한 만큼 밀어 둔다
+  laneX0=colRight()+LANE0;
+  WF.edges.forEach((e,i)=>{ if(!(i in lane) && e.label) laneX0=Math.max(laneX0, WF.meta.w/2+12+labelW(e)+10); });
+  // 이름표끼리 겹치면 아래로 비켜 둔다
+  const raw=WF.edges.map((e,i)=>e.label?{i, w:labelW(e), ...pathFor(e)}:null).filter(Boolean).sort((p,q)=>p.ly-q.ly);
+  const placed=[];
+  raw.forEach(r=>{
+    let y=r.ly, hit;
+    while((hit=placed.find(o=>Math.abs(o.lx-r.lx)<(o.w+r.w)/2+4 && Math.abs(o.ly-y)<20))) y=hit.ly+20;
+    placed.push({lx:r.lx, ly:y, w:r.w}); labelAt[r.i]={lx:r.lx, ly:y};
   });
 }
 function rightX(n, dy){   // 노드 오른쪽 변 위의 점(마름모는 비스듬한 변을 따른다)
@@ -290,7 +301,7 @@ function viewBox(){
   const bs=WF.nodes.map(n=>box(n)), pad=14;
   let x1=Math.max(...bs.map(b=>b.x+b.w));
   WF.edges.forEach((e,i)=>{
-    if(i in lane) x1=Math.max(x1, colRight()+LANE0+lane[i]*LANE_STEP);
+    if(i in lane) x1=Math.max(x1, laneX0+lane[i]*LANE_STEP);
     if(e.label){ const p=pathFor(e); x1=Math.max(x1, p.lx+labelW(e)/2); }
   });
   const x0=Math.min(...bs.map(b=>b.x))-pad;
@@ -321,15 +332,15 @@ function anchor(n, side){
 function pathFor(e){
   const a=byId[e.f], b=byId[e.t];
   if(compact){
-    const ab=box(a), bb=box(b), i=WF.edges.indexOf(e), tw=e.label?labelW(e):0;
+    const ab=box(a), bb=box(b), i=WF.edges.indexOf(e), tw=e.label?labelW(e):0, L=labelAt[i];
     if(!(i in lane)){
       // 바로 아래 노드: 곧은 선, 이름표는 선 오른쪽
-      return {d:`M ${ab.cx} ${ab.y+ab.h} L ${bb.cx} ${bb.y}`, lx:ab.cx+12+tw/2, ly:(ab.y+ab.h+bb.y)/2};
+      return {d:`M ${ab.cx} ${ab.y+ab.h} L ${bb.cx} ${bb.y}`, lx:L?L.lx:ab.cx+12+tw/2, ly:L?L.ly:(ab.y+ab.h+bb.y)/2};
     }
     // 통로: 출발 노드 오른쪽 → 통로 → 도착 노드 오른쪽. 이름표는 도착 노드 옆(노드에 가리지 않게)
-    const gx=colRight()+LANE0+lane[i]*LANE_STEP, fy=port[i].f, ty=port[i].t;
+    const gx=laneX0+lane[i]*LANE_STEP, fy=port[i].f, ty=port[i].t;
     return {d:`M ${rightX(a,fy)} ${ab.cy+fy} H ${gx} V ${bb.cy+ty} H ${rightX(b,ty)}`,
-            lx:Math.max(gx, colRight()+6+tw/2), ly:bb.cy+ty-16};
+            lx:L?L.lx:Math.max(gx, colRight()+6+tw/2), ly:L?L.ly:bb.cy+ty-16};
   }
   const fs=e.fs||"bottom", ts=e.ts||"top";
   const [x0,y0]=anchor(a,fs), [x1,y1]=anchor(b,ts);
@@ -410,7 +421,7 @@ function render(){
   }
 
   // edges
-  const eLayer=el("g"); vp.appendChild(eLayer);
+  const eLayer=el("g"), lLayer=el("g"); vp.appendChild(eLayer); vp.appendChild(lLayer);
   WF.edges.forEach((e,i)=>{
     const col=isBlue?(e.cat==="gate"?cats.gate:mono):cats[e.cat];
     const g=el("g",{class:"edge","data-ei":i});
@@ -425,7 +436,9 @@ function render(){
       const tw=e.label.length*11+12;
       lg.appendChild(el("rect",{x:p.lx-tw/2, y:p.ly-11, width:tw, height:18, rx:9, fill:surface, stroke:line, "stroke-width":1, opacity:.96}));
       const tx=el("text",{x:p.lx, y:p.ly+2.5, "text-anchor":"middle", "font-size":11, fill:muted, "font-weight":600}); tx.textContent=e.label;
-      lg.appendChild(tx); g.appendChild(lg);
+      lg.appendChild(tx);
+      // 좁은 배치에서는 이름표를 모든 선 위에 그려 다른 통로 선이 글자를 덮지 않게 한다
+      if(compact){ lg.setAttribute("data-ei",i); lLayer.appendChild(lg); } else g.appendChild(lg);
     }
     eLayer.appendChild(g);
   });
@@ -482,12 +495,12 @@ function render(){
 
 /* ---- interactivity ---- */
 function clearHi(){
-  svg.querySelectorAll(".node,.edge").forEach(x=>x.classList.remove("dim"));
+  svg.querySelectorAll(".node,.edge,.edgelabel").forEach(x=>x.classList.remove("dim"));
 }
 function highlight(id){
   const keep=new Set(["n:"+id]); adj[id].forEach(k=>keep.add(k));
   svg.querySelectorAll(".node").forEach(x=>{ if(!keep.has("n:"+x.dataset.id)) x.classList.add("dim"); });
-  svg.querySelectorAll(".edge").forEach(x=>{ if(!keep.has("e:"+x.dataset.ei)) x.classList.add("dim"); });
+  svg.querySelectorAll(".edge,.edgelabel[data-ei]").forEach(x=>{ if(!keep.has("e:"+x.dataset.ei)) x.classList.add("dim"); });
 }
 let selId=null;
 function select(id){
