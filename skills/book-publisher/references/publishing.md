@@ -11,6 +11,14 @@ Read this reference only when producing release files or publishing externally.
 
 Never edit only an exported file. Apply content corrections to the approved manuscript and regenerate the affected output.
 
+## Output layout
+
+Keep each requested output where the validator looks for it:
+
+- Book files (PDF, EPUB and similar) directly in `dist/` or a subfolder of your choice.
+- Presentation in `dist/presentation/`, or any `.pptx`, `.key` or `.odp` file under `dist/`.
+- Website build in `dist/website/`, or any folder under `dist/` that contains an `index.html`.
+
 ## Export checklist
 
 - Title, author attribution, edition, and date are consistent.

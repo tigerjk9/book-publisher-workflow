@@ -216,5 +216,133 @@ class ValidatorRobustnessTests(unittest.TestCase):
         self.assertFalse((self.target.parent / "other").exists())
 
 
+
+def write_files(target: Path, files: dict[str, str]) -> None:
+    for relative, content in files.items():
+        path = target / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+
+class SecondVisitTests(unittest.TestCase):
+    """Evidence shapes, nested QA reports, partial placeholders, output checks, progress lines."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.target = Path(temporary.name) / "book"
+        self.assertEqual(run_script(INIT, self.target).returncode, 0)
+
+    def released(self, outputs: dict[str, bool], dist: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        write_files(self.target, {
+            "manuscript/chapter-01.md": "# Chapter 1\n",
+            "qa/editorial-report.md": "# Report\n",
+            "dist/book.pdf": "pdf\n",
+            **dist,
+        })
+        update_state(
+            self.target,
+            outputs={"manuscript": True, "presentation": False, "website": False, **outputs},
+            stages={stage: "complete" for stage in STAGES},
+            status="complete",
+            evidence={
+                "brief": ["brief.md"], "research": ["research/sources.md"],
+                "plan": ["plan/chapter-brief-template.md"], "draft": ["manuscript/chapter-01.md"],
+                "qa": ["qa/editorial-report.md"], "release": ["dist/book.pdf"],
+            },
+        )
+        return run_script(VALIDATE, self.target)
+
+    def test_single_evidence_path_may_be_a_string(self) -> None:
+        update_state(
+            self.target,
+            stages={**{stage: "not_started" for stage in STAGES}, "brief": "complete"},
+            evidence={**{stage: [] for stage in STAGES}, "brief": "brief.md"},
+        )
+        result = run_script(VALIDATE, self.target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_string_evidence_is_still_checked(self) -> None:
+        update_state(self.target, evidence={**{stage: [] for stage in STAGES}, "brief": "missing.md"})
+        result = run_script(VALIDATE, self.target)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("evidence.brief file does not exist: missing.md", result.stderr)
+        update_state(self.target, evidence={**{stage: [] for stage in STAGES}, "brief": 3})
+        result = run_script(VALIDATE, self.target)
+        self.assertIn("evidence.brief must be a relative file path or a list of them", result.stderr)
+
+    def test_qa_report_in_subfolder_counts(self) -> None:
+        write_files(self.target, {"qa/passes/structure.md": "# Structure pass\n"})
+        update_state(
+            self.target,
+            stages={**{stage: "not_started" for stage in STAGES}, "qa": "complete"},
+            evidence={**{stage: [] for stage in STAGES}, "qa": ["qa/passes/structure.md"]},
+        )
+        result = run_script(VALIDATE, self.target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nested_open_issues_alone_does_not_count(self) -> None:
+        write_files(self.target, {"qa/archive/open-issues.md": "# Old issues\n"})
+        update_state(
+            self.target,
+            stages={**{stage: "not_started" for stage in STAGES}, "qa": "complete"},
+            evidence={**{stage: [] for stage in STAGES}, "qa": ["qa/open-issues.md"]},
+        )
+        result = run_script(VALIDATE, self.target)
+        self.assertIn("complete qa requires a QA report other than open-issues.md", result.stderr)
+
+    def test_strict_catches_lightly_edited_placeholder(self) -> None:
+        fill_project(self.target)
+        update_state(self.target, title="Working title (draft 2)")
+        result = run_script(VALIDATE, self.target, "--strict")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("title still contains a placeholder: 'Working title (draft 2)'", result.stderr)
+
+    def test_strict_keeps_real_titles_that_mention_the_words(self) -> None:
+        fill_project(self.target)
+        update_state(self.target, title="Working Title: Notes from a Copy Desk")
+        result = run_script(VALIDATE, self.target, "--strict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_requested_outputs_missing_from_dist_warn(self) -> None:
+        result = self.released({"presentation": True, "website": True}, {})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WARNING: outputs.presentation is true but dist/ has no deck", result.stderr)
+        self.assertIn("WARNING: outputs.website is true but dist/ has no site build", result.stderr)
+
+    def test_requested_outputs_found_in_dist(self) -> None:
+        result = self.released(
+            {"presentation": True, "website": True},
+            {"dist/talk.pptx": "deck\n", "dist/website/index.html": "<!doctype html>\n"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("WARNING", result.stderr)
+        result = self.released(
+            {"presentation": True, "website": True},
+            {"dist/presentation/talk.pdf": "pdf\n", "dist/site/about.html": "<p>\n"},
+        )
+        self.assertNotIn("WARNING", result.stderr)
+
+    def test_outputs_not_checked_before_release(self) -> None:
+        update_state(self.target, outputs={"manuscript": True, "presentation": True, "website": True})
+        result = run_script(VALIDATE, self.target)
+        self.assertNotIn("WARNING", result.stderr)
+
+    def test_pass_reports_stages_and_next_stage(self) -> None:
+        update_state(
+            self.target,
+            stages={**{stage: "not_started" for stage in STAGES}, "brief": "complete", "research": "blocked"},
+            evidence={**{stage: [] for stage in STAGES}, "brief": ["brief.md"]},
+        )
+        result = run_script(VALIDATE, self.target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Stages: brief complete · research blocked · plan not_started", result.stdout)
+        self.assertIn("Next: research (blocked) (see qa/open-issues.md)", result.stdout)
+
+    def test_pass_reports_all_complete(self) -> None:
+        result = self.released({}, {})
+        self.assertIn("Next: all stages complete", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

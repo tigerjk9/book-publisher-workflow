@@ -97,6 +97,15 @@
     aside.panel{width:auto; flex:0 0 auto; max-height:44vh; border-left:none; border-top:1px solid var(--line)}
     .brand h1{font-size:14px}
   }
+  /* 좁은 화면: 도식을 한 줄로 세우고 글자 크기를 지킨 채 위아래로 밀어 본다 */
+  .stage.compact{overflow-y:auto; -webkit-overflow-scrolling:touch}
+  svg#diagram.compact{height:auto; touch-action:pan-y; cursor:default}
+  .narrow-only{display:none}
+  @media (max-width:600px){
+    aside.panel{max-height:36vh}
+    .wide-only{display:none}
+    .narrow-only{display:inline}
+  }
 </style>
 </head>
 <body>
@@ -127,7 +136,7 @@
       <div class="scroll" id="detail">
         <p class="p-kicker">안내</p>
         <p class="p-title">단계를 선택하세요</p>
-        <p class="p-hint">각 노드를 클릭하면 그 단계의 완료 근거와 산출물을 볼 수 있습니다. 노드에 마우스를 올리면 연결된 경로가 강조됩니다. 마우스 휠로 확대/축소, 빈 곳을 끌어 이동합니다.</p>
+        <p class="p-hint">각 노드를 클릭하면 그 단계의 완료 근거와 산출물을 볼 수 있습니다. 노드에 마우스를 올리면 연결된 경로가 강조됩니다. <span class="wide-only">마우스 휠로 확대/축소, 빈 곳을 끌어 이동합니다.</span><span class="narrow-only">도식은 위아래로 밀어 봅니다. 아래 두 선택 산출물까지 이어집니다.</span></p>
       </div>
       <div class="legend" id="legend"></div>
     </aside>
@@ -225,7 +234,30 @@ const NW=232, NH=64, DW=170, DH=96, GW=250, GH=70;
 const el=(t,a={})=>{const e=document.createElementNS(SVGNS,t); for(const k in a) e.setAttribute(k,a[k]); return e;};
 const root=document.documentElement;
 const svg=document.getElementById("diagram");
+const stageEl=document.getElementById("stage");
 const byId=Object.fromEntries(WF.nodes.map(n=>[n.id,n]));
+
+/* ---- compact layout (narrow screens) ----
+ * 넓은 배치를 폭 390px 화면에 그대로 맞추면 글자가 5px 안팎으로 줄어든다.
+ * 무대 폭이 COMPACT_PX보다 좁으면 선택 산출물 두 개를 본 줄 아래로 세로로 쌓고,
+ * 보기 상자를 본 줄 폭으로 좁힌 뒤 무대를 세로로 스크롤한다. 데이터(WF)는 그대로 둔다. */
+const COMPACT_PX=600, STACK_GAP=110, GUTTER=36;
+WF.nodes.forEach(n=>{ n.cx0=n.cx; n.y0=n.y; });
+let compact=false;
+function applyLayout(){
+  WF.nodes.forEach(n=>{ n.cx=n.cx0; n.y=n.y0; });
+  if(!compact) return;
+  const main=byId.REL, opt=WF.nodes.filter(n=>n.kind==="optional");
+  opt.forEach((n,i)=>{ n.cx=main.cx; n.y=main.y+NH+50+i*STACK_GAP; });
+}
+function viewBox(){
+  if(!compact) return {x:0, y:0, w:WF.meta.w, h:WF.meta.h};
+  const xs=WF.nodes.map(n=>box(n)), pad=14;
+  const x0=Math.min(...xs.map(b=>b.x))-pad, x1=Math.max(...xs.map(b=>b.x+b.w))+GUTTER+pad;
+  const y0=Math.min(...xs.map(b=>b.y))-pad-20, y1=Math.max(...xs.map(b=>b.y+b.h))+pad;
+  const w=x1-x0+GUTTER;   // 왼쪽에도 같은 여백을 두어 본 줄이 가운데 오게 한다
+  return {x:x0-GUTTER, y:y0, w, h:y1-y0};
+}
 
 function dims(n){
   if(n.shape==="diamond") return {w:DW,h:DH};
@@ -249,6 +281,15 @@ function anchor(n, side){
 }
 function pathFor(e){
   const a=byId[e.f], b=byId[e.t];
+  if(compact && e.cat==="optional"){
+    // 세로로 쌓인 선택 산출물: 첫째는 바로 아래로, 나머지는 오른쪽 여백을 따라 내려가 옆으로 들어간다
+    const ab=box(a), bb=box(b);
+    if(Math.abs(bb.y-(ab.y+ab.h))<=60+NH){
+      return {d:`M ${ab.cx} ${ab.y+ab.h} L ${bb.cx} ${bb.y}`, lx:ab.cx+30, ly:(ab.y+ab.h+bb.y)/2};
+    }
+    const gx=ab.x+ab.w+GUTTER/2+4;
+    return {d:`M ${ab.x+ab.w} ${ab.cy} H ${gx} V ${bb.cy} H ${bb.x+bb.w}`, lx:gx, ly:(ab.cy+bb.cy)/2};
+  }
   const fs=e.fs||"bottom", ts=e.ts||"top";
   const [x0,y0]=anchor(a,fs), [x1,y1]=anchor(b,ts);
   let mid;
@@ -271,8 +312,12 @@ let vp; // viewport group
 function render(){
   const preset=root.getAttribute("data-preset");
   while(svg.firstChild) svg.removeChild(svg.firstChild);
-  svg.setAttribute("viewBox",`0 0 ${WF.meta.w} ${WF.meta.h}`);
-  svg.setAttribute("preserveAspectRatio","xMidYMid meet");
+  const VB=viewBox();
+  svg.setAttribute("viewBox",`${VB.x} ${VB.y} ${VB.w} ${VB.h}`);
+  svg.setAttribute("preserveAspectRatio",compact?"xMidYMin meet":"xMidYMid meet");
+  svg.classList.toggle("compact",compact);
+  stageEl.classList.toggle("compact",compact);
+  svg.style.height=compact?(stageEl.clientWidth*VB.h/VB.w)+"px":"";
 
   const cs=getComputedStyle(root);
   const surface=cs.getPropertyValue("--surface").trim();
@@ -300,7 +345,7 @@ function render(){
   });
   if(isSignal){
     // userSpaceOnUse: straight vertical edges have a zero-width bbox, which would empty an objectBoundingBox region
-    const f=el("filter",{id:"glow", filterUnits:"userSpaceOnUse", x:-40, y:-40, width:WF.meta.w+80, height:WF.meta.h+80});
+    const f=el("filter",{id:"glow", filterUnits:"userSpaceOnUse", x:Math.min(0,VB.x)-40, y:Math.min(0,VB.y)-40, width:Math.max(WF.meta.w,VB.w)+80, height:Math.max(WF.meta.h,VB.y+VB.h)+80});
     f.appendChild(el("feGaussianBlur",{stdDeviation:"2.4", result:"b"}));
     const mg=el("feMerge"); mg.appendChild(el("feMergeNode",{in:"b"})); mg.appendChild(el("feMergeNode",{in:"SourceGraphic"}));
     f.appendChild(mg); defs.appendChild(f);
@@ -313,8 +358,10 @@ function render(){
   // grid (blueprint)
   if(grid && grid!=="transparent"){
     const g=el("g",{class:"gridlayer"});
-    for(let x=0;x<=WF.meta.w;x+=40) g.appendChild(el("line",{x1:x,y1:0,x2:x,y2:WF.meta.h,stroke:grid,"stroke-width":x%200===0?1:.5}));
-    for(let y=0;y<=WF.meta.h;y+=40) g.appendChild(el("line",{x1:0,y1:y,x2:WF.meta.w,y2:y,stroke:grid,"stroke-width":y%200===0?1:.5}));
+    const gx0=Math.floor(Math.min(0,VB.x)/40)*40, gy0=Math.floor(Math.min(0,VB.y)/40)*40;
+    const gx1=Math.max(WF.meta.w,VB.x+VB.w), gy1=Math.max(WF.meta.h,VB.y+VB.h);
+    for(let x=gx0;x<=gx1;x+=40) g.appendChild(el("line",{x1:x,y1:gy0,x2:x,y2:gy1,stroke:grid,"stroke-width":x%200===0?1:.5}));
+    for(let y=gy0;y<=gy1;y+=40) g.appendChild(el("line",{x1:gx0,y1:y,x2:gx1,y2:y,stroke:grid,"stroke-width":y%200===0?1:.5}));
     vp.appendChild(g);
   }
 
@@ -442,24 +489,25 @@ let tx=0,ty=0,k=1, panning=false, sx=0,sy=0, moved=false;
 function applyTransform(){ if(vp) vp.setAttribute("transform",`translate(${tx} ${ty}) scale(${k})`); }
 function restoreTransform(){ applyTransform(); }
 function resetView(){ tx=0;ty=0;k=1; applyTransform(); }
+function unitsPerPx(rect){ const VB=viewBox(); return Math.max(VB.w/rect.width, VB.h/rect.height); }
 svg.addEventListener("wheel",ev=>{
+  if(compact && !ev.ctrlKey) return;   // 좁은 화면: 휠은 무대 스크롤에 맡기고 Ctrl+휠만 확대
   ev.preventDefault();
   const rect=svg.getBoundingClientRect();
-  const vb=WF.meta.w/rect.width; // svg user units per px (x); assume uniform via viewBox meet
-  const scaleY=WF.meta.h/rect.height;
-  const s=Math.max(vb,scaleY);
-  const px=(ev.clientX-rect.left)*s, py=(ev.clientY-rect.top)*s;
+  const s=unitsPerPx(rect), VB=viewBox();   // svg user units per px; assume uniform via viewBox meet
+  const px=VB.x+(ev.clientX-rect.left)*s, py=VB.y+(ev.clientY-rect.top)*s;
   const f=ev.deltaY<0?1.12:1/1.12;
   const nk=Math.min(4,Math.max(.4,k*f));
   tx=px-(px-tx)*(nk/k); ty=py-(py-ty)*(nk/k); k=nk; applyTransform();
 },{passive:false});
 svg.addEventListener("pointerdown",ev=>{
   if(ev.target.closest(".node")) return;
+  if(compact && ev.pointerType!=="mouse") return;   // 손가락으로 밀면 무대가 스크롤된다
   panning=true; moved=false; sx=ev.clientX; sy=ev.clientY; svg.classList.add("grab"); svg.setPointerCapture(ev.pointerId);
 });
 svg.addEventListener("pointermove",ev=>{
   if(!panning) return;
-  const rect=svg.getBoundingClientRect(); const s=Math.max(WF.meta.w/rect.width,WF.meta.h/rect.height);
+  const rect=svg.getBoundingClientRect(); const s=unitsPerPx(rect);
   const dx=(ev.clientX-sx)*s, dy=(ev.clientY-sy)*s;
   if(Math.abs(ev.clientX-sx)+Math.abs(ev.clientY-sy)>4) moved=true;
   tx+=dx; ty+=dy; sx=ev.clientX; sy=ev.clientY; applyTransform();
@@ -490,12 +538,14 @@ document.getElementById("reset").addEventListener("click",resetView);
 function exportBox(){
   // whole diagram in its own coordinates (ignores the current zoom/pan), never smaller than the base canvas
   const b=vp.getBBox(), pad=20;
+  if(compact){ const VB=viewBox(); return {x:VB.x, y:VB.y, w:VB.w, h:VB.h}; }   // 좁은 배치는 보이는 그대로 내보낸다
   const x=Math.min(0,b.x-pad), y=Math.min(0,b.y-pad);
   return {x, y, w:Math.max(WF.meta.w,b.x+b.width+pad)-x, h:Math.max(WF.meta.h,b.y+b.height+pad)-y};
 }
 function serialize(box){
   const clone=svg.cloneNode(true);
   clone.removeAttribute("class");
+  clone.removeAttribute("style");   // 좁은 배치에서 붙인 화면 높이가 파일에 따라가지 않게
   clone.querySelectorAll(".dim,.sel").forEach(x=>x.classList.remove("dim","sel"));
   clone.querySelector("#viewport").setAttribute("transform","translate(0 0) scale(1)");
   // page CSS does not travel with the file: inline what the drawing relies on
@@ -530,7 +580,17 @@ if(WF.meta.title) document.querySelector(".brand h1").textContent=WF.meta.title;
 if(WF.meta.subtitle) document.querySelector(".brand p").textContent=WF.meta.subtitle;
 if(WF.meta.foot) document.getElementById("footnote").textContent=WF.meta.foot;
 renderLegend();
+function decideLayout(){
+  const want=stageEl.clientWidth>0 && stageEl.clientWidth<COMPACT_PX;
+  if(want!==compact){ compact=want; applyLayout(); tx=0; ty=0; k=1; return true; }
+  return false;
+}
+decideLayout();
 render();
+let rsz=0;
+window.addEventListener("resize",()=>{ cancelAnimationFrame(rsz); rsz=requestAnimationFrame(()=>{
+  if(decideLayout()||compact) render();   // 좁은 배치는 폭에 맞춰 높이를 다시 잡는다
+}); });
 window.__wfReady=true;
 </script>
 </body>
